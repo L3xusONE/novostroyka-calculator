@@ -1,0 +1,102 @@
+[
+  {
+    "id": "absolut",
+    "name": "Абсолют Банк"
+  },
+  {
+    "id": "alfa",
+    "name": "Альфа-Банк"
+  },
+  {
+    "id": "atb",
+    "name": "АТБ"
+  },
+  {
+    "id": "vozrozhdenie",
+    "name": "Банк Возрождение"
+  },
+  {
+    "id": "domrf",
+    "name": "Банк ДОМ.РФ"
+  },
+  {
+    "id": "otkritie",
+    "name": "Банк Открытие"
+  },
+  {
+    "id": "bank-rossiya",
+    "name": "Банк Россия"
+  },
+  {
+    "id": "vbrr",
+    "name": "Всероссийский банк развития регионов"
+  },
+  {
+    "id": "vtb",
+    "name": "ВТБ"
+  },
+  {
+    "id": "gazprombank",
+    "name": "Газпромбанк"
+  },
+  {
+    "id": "metallinvest",
+    "name": "Металлинвестбанк"
+  },
+  {
+    "id": "mkb",
+    "name": "Московский кредитный банк"
+  },
+  {
+    "id": "pochtabank",
+    "name": "Почта Банк"
+  },
+  {
+    "id": "psb",
+    "name": "Промсвязьбанк"
+  },
+  {
+    "id": "raiffeisen",
+    "name": "Райффайзен Банк"
+  },
+  {
+    "id": "renessans",
+    "name": "Ренессанс Кредит"
+  },
+  {
+    "id": "rosbank",
+    "name": "Росбанк"
+  },
+  {
+    "id": "rshb",
+    "name": "Россельхозбанк"
+  },
+  {
+    "id": "sberbank",
+    "name": "Сбербанк"
+  },
+  {
+    "id": "sovcombank",
+    "name": "Совкомбанк"
+  },
+  {
+    "id": "tinkoff",
+    "name": "Тинькофф"
+  },
+  {
+    "id": "transcapital",
+    "name": "Транскапиталбанк"
+  },
+  {
+    "id": "ubrir",
+    "name": "УБРиР"
+  },
+  {
+    "id": "uralsib",
+    "name": "Уралсиб"
+  },
+  {
+    "id": "home-credit",
+    "name": "Хоум Банк"
+  }
+]

@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Калькулятор покупки квартиры в новостройке</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/styles/main.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="header">
+        <h1>Ваша ипотека</h1>
+        <p class="subtitle">Рассчитайте ипотеку на квартиру в новостройке</p>
+      </header>
+
+      <main class="main">
+        <section class="card input-card">
+          <form id="calc-form" class="form">
+            <div class="form-row form-row-selects">
+              <div class="field field-select">
+                <label for="region">Регион</label>
+                <select id="region" name="region" class="select"></select>
+              </div>
+              <div class="field field-select">
+                <label for="developer">Застройщик</label>
+                <select id="developer" name="developer" class="select"></select>
+              </div>
+              <div class="field field-select">
+                <label for="complex">Жилой комплекс</label>
+                <select id="complex" name="complex" class="select">
+                  <option value="">Любой ЖК</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field field-slider">
+              <div class="field-slider-header">
+                <label for="price-slider">Стоимость квартиры</label>
+                <span class="field-value" id="price-value">8 500 000 ₽</span>
+              </div>
+              <input type="range" id="price-slider" class="slider" min="1000000" max="50000000" step="100000" value="8500000" />
+              <input type="number" id="price" name="price" class="field-input-hidden" min="1000000" step="100000" value="8500000" tabindex="-1" aria-hidden="true" />
+            </div>
+
+            <div class="field field-slider">
+              <div class="field-slider-header">
+                <label for="down-payment-slider">Первоначальный взнос</label>
+                <span class="field-value" id="down-payment-value">30%</span>
+              </div>
+              <input type="range" id="down-payment-slider" class="slider" min="0" max="90" step="1" value="30" />
+              <input type="text" id="down-payment" name="downPayment" class="field-input-hidden" value="30%" tabindex="-1" aria-hidden="true" />
+            </div>
+
+            <div class="field field-slider">
+              <div class="field-slider-header">
+                <label for="term-slider">Срок кредита</label>
+                <span class="field-value" id="term-value">20 лет</span>
+              </div>
+              <input type="range" id="term-slider" class="slider" min="1" max="30" step="1" value="20" />
+              <input type="number" id="term" name="term" class="field-input-hidden" min="1" max="30" value="20" tabindex="-1" aria-hidden="true" />
+            </div>
+
+            <div class="form-row form-row-checkboxes">
+              <div class="field checkbox-field">
+                <label>
+                  <input type="checkbox" id="has-children" name="hasChildren" />
+                  Семейная ипотека
+                </label>
+                <p class="field-hint">Ставка 6%. Лимит: 12 млн ₽ (Москва, МО, СПб, ЛО) / 6 млн ₽</p>
+              </div>
+              <div class="field checkbox-field">
+                <label>
+                  <input type="checkbox" id="is-it-specialist" name="isItSpecialist" />
+                  IT-ипотека
+                </label>
+                <p class="field-hint">Ставка 5%. Лимит: 18 млн ₽. Не действует в столицах</p>
+              </div>
+            </div>
+
+            <div class="calc-summary" id="calc-summary" hidden>
+              <div class="calc-summary-item">
+                <span class="calc-summary-label">Ежемесячный платёж</span>
+                <span class="calc-summary-value" id="summary-payment">—</span>
+              </div>
+              <div class="calc-summary-item">
+                <span class="calc-summary-label">Сумма кредита</span>
+                <span class="calc-summary-value" id="summary-loan">—</span>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section id="results" class="card results" aria-live="polite" hidden>
+          <div class="tabs">
+            <button type="button" class="tab active" data-tab="mortgage">Ипотечные программы</button>
+            <button type="button" class="tab" data-tab="combined">Комбинированная ипотека</button>
+          </div>
+          <div id="tab-mortgage" class="tab-panel active">
+            <div class="table-wrap">
+              <table class="results-table">
+                <thead>
+                  <tr>
+                    <th>Программа</th>
+                    <th class="number">Ставка</th>
+                    <th class="number">Платёж/мес</th>
+                    <th class="number">Переплата</th>
+                    <th class="number">ПСК</th>
+                  </tr>
+                </thead>
+                <tbody id="mortgage-tbody"></tbody>
+              </table>
+            </div>
+            <p id="mortgage-empty" class="empty-message" hidden>Нет подходящих программ по заданным условиям</p>
+          </div>
+          <div id="tab-combined" class="tab-panel">
+            <div class="combined-info">
+              <p class="combined-description">
+                <strong>Комбинированная ипотека</strong> разбивает кредит на льготную часть (в пределах лимита программы) 
+                и рыночную часть (на остаток суммы).
+              </p>
+            </div>
+            <div id="combined-cards" class="combined-cards"></div>
+            <p id="combined-empty" class="empty-message" hidden>
+              Комбинированная ипотека недоступна по заданным условиям
+            </p>
+          </div>
+        </section>
+
+        <p class="disclaimer">Расчёт приблизительный. Точные условия уточняйте в банке.</p>
+      </main>
+    </div>
+    
+    <!-- Попап с детальной информацией о программе -->
+    <div id="program-modal" class="modal" hidden>
+      <div class="modal-overlay"></div>
+      <div class="modal-content">
+        <button class="modal-close" aria-label="Закрыть">&times;</button>
+        <h2 class="modal-title" id="modal-program-name">Название программы</h2>
+        <div class="modal-section">
+          <h3>Параметры расчёта</h3>
+          <table class="modal-table" id="modal-calc-params"></table>
+        </div>
+        <div class="modal-section">
+          <h3>Детали программы</h3>
+          <table class="modal-table" id="modal-program-details"></table>
+        </div>
+      </div>
+    </div>
+    
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
