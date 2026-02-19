@@ -526,6 +526,9 @@ export function filterProgramsByContext(programsList, regionId, developerId, dev
 export function filterProgramsByBanks(programsList, bankIds, normalizeFn = null) {
   if (!bankIds || bankIds.length === 0) return programsList;
   
+  // Создаём Set для быстрого поиска O(1)
+  const bankIdsSet = new Set(bankIds.map(b => b.toLowerCase()));
+  
   return programsList.filter((p) => {
     // Для дефолтных программ (без isSpecial и без bankName) — это общие программы, показываем
     if (!p.isSpecial && !p.bankName) return true;
@@ -535,12 +538,14 @@ export function filterProgramsByBanks(programsList, bankIds, normalizeFn = null)
       // Попробовать нормализовать название банка
       if (normalizeFn) {
         const normalizedId = normalizeFn(p.bankName);
-        if (normalizedId && bankIds.includes(normalizedId)) return true;
+        // Быстрый поиск через Set
+        if (normalizedId && bankIdsSet.has(normalizedId.toLowerCase())) return true;
       }
       // Проверить по подстроке (для банков вроде "ВТБ", "Сбербанк")
       const bankLower = p.bankName.toLowerCase();
       for (const bankId of bankIds) {
-        if (bankLower.includes(bankId) || bankId.includes(bankLower)) return true;
+        const bankIdLower = bankId.toLowerCase();
+        if (bankLower.includes(bankIdLower) || bankIdLower.includes(bankLower)) return true;
       }
       // bankName указан, но не совпал — не показываем
       return false;
@@ -549,8 +554,12 @@ export function filterProgramsByBanks(programsList, bankIds, normalizeFn = null)
     // Если в программе указан source (источник), но нет bankName — проверяем source
     if (p.source) {
       const sourceLower = p.source.toLowerCase();
+      // Сначала точное совпадение через Set
+      if (bankIdsSet.has(sourceLower)) return true;
+      // Затем подстроки
       for (const bankId of bankIds) {
-        if (sourceLower.includes(bankId)) return true;
+        const bankIdLower = bankId.toLowerCase();
+        if (sourceLower.includes(bankIdLower)) return true;
       }
       return false;
     }
@@ -627,6 +636,102 @@ function matchesDeveloper(program, developerId) {
   }
   
   return false;
+}
+
+/**
+ * Проверить, доступна ли программа для конкретного ЖК.
+ * @param {Object} program - ипотечная программа
+ * @param {Object} complex - данные ЖК (regionId, bankIds, developerId)
+ * @param {Function} [normalizeBankFn] - функция нормализации названия банка
+ * @returns {boolean} - true если программа доступна для этого ЖК
+ */
+export function isProgramAvailableForComplex(program, complex, normalizeBankFn = null) {
+  if (!complex) return false;
+  
+  // Проверка региона
+  if (complex.regionId && !isProgramAvailableInRegion(program, complex.regionId)) {
+    return false;
+  }
+  
+  // Проверка застройщика для специальных программ
+  if (!matchesDeveloper(program, complex.developerId)) {
+    return false;
+  }
+  
+  // Проверка банка
+  if (complex.bankIds && complex.bankIds.length > 0) {
+    // Для дефолтных программ (без isSpecial и без bankName) — доступны везде
+    if (!program.isSpecial && !program.bankName) {
+      return true;
+    }
+    
+    // Кэшируем Set для быстрого поиска (O(1) вместо O(B) для точных совпадений)
+    if (!complex._bankIdsSet) {
+      complex._bankIdsSet = new Set(complex.bankIds.map(b => b.toLowerCase()));
+    }
+    
+    // Проверяем bankName
+    if (program.bankName) {
+      if (normalizeBankFn) {
+        const normalizedId = normalizeBankFn(program.bankName);
+        // Быстрый поиск через Set (O(1))
+        if (normalizedId && complex._bankIdsSet.has(normalizedId.toLowerCase())) return true;
+      }
+      // Проверить по подстроке (остаётся O(B), но выполняется реже)
+      const bankLower = program.bankName.toLowerCase();
+      for (const bankId of complex.bankIds) {
+        const bankIdLower = bankId.toLowerCase();
+        if (bankLower.includes(bankIdLower) || bankIdLower.includes(bankLower)) return true;
+      }
+      return false;
+    }
+    
+    // Проверяем source
+    if (program.source) {
+      const sourceLower = program.source.toLowerCase();
+      // Сначала проверяем точное совпадение через Set
+      if (complex._bankIdsSet.has(sourceLower)) return true;
+      // Затем проверяем по подстроке
+      for (const bankId of complex.bankIds) {
+        const bankIdLower = bankId.toLowerCase();
+        if (sourceLower.includes(bankIdLower)) return true;
+      }
+      return false;
+    }
+    
+    return false;
+  }
+  
+  return true;
+}
+
+/**
+ * Получить список ЖК, для которых доступна программа.
+ * @param {Object} program - ипотечная программа
+ * @param {Array} complexes - список ЖК для проверки
+ * @param {Function} [normalizeBankFn] - функция нормализации названия банка
+ * @returns {Array} - массив ЖК, где программа доступна
+ */
+export function getComplexesForProgram(program, complexes, normalizeBankFn = null) {
+  if (!complexes || complexes.length === 0) return [];
+  
+  return complexes.filter(complex => isProgramAvailableForComplex(program, complex, normalizeBankFn));
+}
+
+/**
+ * Фильтровать программы, которые доступны хотя бы в одном из указанных ЖК.
+ * @param {Array} programsList - список программ
+ * @param {Array} complexes - список ЖК
+ * @param {Function} [normalizeBankFn] - функция нормализации названия банка
+ * @returns {Array} - программы, доступные хотя бы в одном ЖК
+ */
+export function filterProgramsByComplexes(programsList, complexes, normalizeBankFn = null) {
+  if (!complexes || complexes.length === 0) return programsList;
+  
+  return programsList.filter(program => {
+    // Программа проходит, если доступна хотя бы в одном ЖК
+    return complexes.some(complex => isProgramAvailableForComplex(program, complex, normalizeBankFn));
+  });
 }
 
 /**

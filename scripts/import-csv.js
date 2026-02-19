@@ -18,9 +18,11 @@ const DATA_DIR = path.join(process.cwd(), 'data');
 const CSV_STANDARD = path.join(DATA_DIR, 'morgage.csv');
 const CSV_SPECIAL = path.join(DATA_DIR, 'special_morgage.csv');
 const CSV_SITES = path.join(DATA_DIR, 'sites.csv');
+const CSV_INSTALLMENTS = path.join(DATA_DIR, 'installment.csv');
 const OUT_PATH = path.join(process.cwd(), 'public', 'mortgage-programs.json');
 const OUT_COMPLEXES_PATH = path.join(process.cwd(), 'public', 'residential-complexes.json');
 const OUT_BANKS_PATH = path.join(process.cwd(), 'public', 'banks.json');
+const OUT_INSTALLMENTS_PATH = path.join(process.cwd(), 'public', 'installments.json');
 
 /** Парсинг одной строки CSV с учётом кавычек (поля с запятыми в кавычках). */
 function parseCSVLine(line) {
@@ -114,58 +116,41 @@ const num = (val) => {
 /**
  * Парсинг JSON-поля с факторами ставки.
  * Входные данные: JSON массив объектов с полем "factor" и "increasing-rate"/"decreasing-rate"
- * Возвращает: строку с маркированным списком факторов
+ * Возвращает: массив объектов { factor: string, rate: number }
  */
 const parseRateFactors = (val) => {
-  if (!val || val === 'null' || val === '') return '';
+  if (!val || val === 'null' || val === '') return [];
   
   try {
     // Исправляем некорректный JSON (объекты через запятую без массива)
     let jsonStr = String(val).trim();
     
-    // Если это выглядит как массив JSON объектов
-    if (jsonStr.startsWith('[')) {
-      const factors = JSON.parse(jsonStr);
-      if (Array.isArray(factors)) {
-        return factors
-          .map(f => {
-            const text = f.factor || '';
-            const rate = f['increasing-rate'] || f['decreasing-rate'] || '';
-            return rate ? `${text} (+${rate}%)` : text;
-          })
-          .filter(Boolean)
-          .join('\n• ');
-      }
-    }
-    
     // Попробуем исправить формат: [{...}{...}] -> [{...},{...}]
+    if (!jsonStr.startsWith('[')) {
+      jsonStr = '[' + jsonStr + ']';
+    }
     jsonStr = jsonStr.replace(/\}\s*\{/g, '},{');
-    if (!jsonStr.startsWith('[')) jsonStr = '[' + jsonStr + ']';
     
     const factors = JSON.parse(jsonStr);
     if (Array.isArray(factors)) {
-      const items = factors
+      return factors
         .map(f => {
           const text = f.factor || '';
-          const rate = f['increasing-rate'] || f['decreasing-rate'] || '';
-          return rate ? `${text} (+${rate}%)` : text;
+          const rateStr = f['increasing-rate'] || f['decreasing-rate'] || '';
+          const rate = parseFloat(rateStr);
+          if (text && !isNaN(rate) && rate > 0) {
+            return { factor: text, rate };
+          }
+          return null;
         })
         .filter(Boolean);
-      return items.length > 0 ? '• ' + items.join('\n• ') : '';
     }
   } catch (e) {
-    // Если не удалось распарсить JSON, возвращаем исходный текст очищенный
-    return String(val)
-      .replace(/\[|\]|\{|\}/g, '')
-      .replace(/"factor":\s*"/g, '')
-      .replace(/"(increasing|decreasing)-rate":\s*"\d+"/g, '')
-      .replace(/"uuid":\s*"[^"]+"/g, '')
-      .replace(/,\s*,/g, ',')
-      .replace(/\\n/g, '\n')
-      .trim();
+    // Если не удалось распарсить JSON, возвращаем пустой массив
+    return [];
   }
   
-  return '';
+  return [];
 };
 
 /**
@@ -640,6 +625,234 @@ function loadBanks() {
   return Array.from(banksMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 }
 
+/**
+ * Парсинг графика платежей из long_description.
+ * Пытается извлечь структурированную информацию о платежах.
+ */
+function parsePaymentSchedule(description) {
+  if (!description) return null;
+  
+  const text = description.toLowerCase();
+  const schedule = [];
+  
+  // Паттерн 1: Схема X/Y/Z (например, "30/20/20/30", "50/50")
+  const schemeMatch = description.match(/(\d+)\/(\d+)(?:\/(\d+))?(?:\/(\d+))?/);
+  if (schemeMatch) {
+    const parts = [schemeMatch[1], schemeMatch[2], schemeMatch[3], schemeMatch[4]].filter(Boolean).map(Number);
+    const sum = parts.reduce((a, b) => a + b, 0);
+    if (sum === 100) {
+      let months = 0;
+      parts.forEach((percent, idx) => {
+        schedule.push({
+          percent,
+          months,
+          label: idx === 0 ? 'сразу' : `через ${months} мес.`
+        });
+        // Примерно оцениваем интервал между платежами
+        if (parts.length === 2) months += 6;
+        else if (parts.length === 3) months += 4;
+        else months += 3;
+      });
+      return schedule.length > 0 ? schedule : null;
+    }
+  }
+  
+  // Паттерн 2: Процентные платежи с указанием времени
+  // "ПВ — 50%, остаток через 6 мес."
+  // "30% — сразу, 20% через 4 мес., 50% остаток"
+  // "Первый взнос 30%, промежуточный платеж 20% через 4 мес."
+  
+  // Собираем все упоминания процентов с контекстом
+  const percentPatterns = [
+    // ПВ/первый взнос X%
+    /(?:пв|первый взнос|первоначальный взнос|первый платеж|первый платёж)[^\d]*(\d+)\s*%/gi,
+    // X% — сразу / первый
+    /(\d+)\s*%\s*[—–-]\s*(?:сразу|первый|в течение)/gi,
+    // второй/промежуточный платеж X%
+    /(?:второй|промежуточный|следующий)\s*(?:платеж|платёж|взнос)[^\d]*(\d+)\s*%/gi,
+    // остаток X% или X% остаток
+    /(?:остаток|оставшиеся|оставшаяся)[^\d]*(\d+)\s*%/gi,
+    /(\d+)\s*%\s*(?:остаток|остальное)/gi,
+    // через N мес. X%
+    /через\s*(\d+)\s*мес[^\d]*(\d+)\s*%/gi,
+    // X% через N мес.
+    /(\d+)\s*%[^\d]*через\s*(\d+)\s*мес/gi,
+  ];
+  
+  // Простой парсинг для типичных паттернов
+  // "ПВ — 50%, остаток через 6 мес."
+  const pvMatch = text.match(/(?:пв|первый взнос|первоначальный взнос)[^\d]*(\d+)\s*%/i);
+  const остатокMatch = text.match(/остаток[^\d]*через\s*(\d+)\s*мес/i);
+  
+  if (pvMatch && остатокMatch) {
+    const pv = parseInt(pvMatch[1], 10);
+    const months = parseInt(остатокMatch[1], 10);
+    if (pv > 0 && pv < 100) {
+      return [
+        { percent: pv, months: 0, label: 'сразу' },
+        { percent: 100 - pv, months, label: `через ${months} мес.` }
+      ];
+    }
+  }
+  
+  // "Первый взнос — 50%. Остаток — через 6 мес."
+  const firstMatch = text.match(/(?:первый|первоначальный)\s*(?:взнос|платеж|платёж)[^\d]*(\d+)\s*%/i);
+  const secondMatch = text.match(/(?:остаток|второй)[^\d]*через\s*(\d+)\s*мес/i);
+  
+  if (firstMatch && secondMatch) {
+    const first = parseInt(firstMatch[1], 10);
+    const months = parseInt(secondMatch[1], 10);
+    if (first > 0 && first < 100) {
+      return [
+        { percent: first, months: 0, label: 'сразу' },
+        { percent: 100 - first, months, label: `через ${months} мес.` }
+      ];
+    }
+  }
+  
+  // Паттерн для трёхэтапных платежей
+  // "ПВ — 30%. Второй платёж — 20% на 6 мес. Третий платёж — 50% на 12 мес."
+  const tripleMatch = text.match(/(?:пв|первый|первоначальный)[^\d]*(\d+)\s*%.*(?:второй|промежуточный)[^\d]*(\d+)\s*%[^\d]*(?:на|через)\s*(\d+)\s*мес.*(?:третий|остаток|последний)[^\d]*(\d+)\s*%[^\d]*(?:на|через)\s*(\d+)\s*мес/i);
+  
+  if (tripleMatch) {
+    const [, first, second, secondMonths, third, thirdMonths] = tripleMatch.map((v, i) => i > 0 ? parseInt(v, 10) : v);
+    if (first + second + third === 100) {
+      return [
+        { percent: first, months: 0, label: 'сразу' },
+        { percent: second, months: secondMonths, label: `через ${secondMonths} мес.` },
+        { percent: third, months: thirdMonths, label: `через ${thirdMonths} мес.` }
+      ];
+    }
+  }
+  
+  // Паттерн 4: Четырёхэтапные платежи (25% * 4)
+  const quadMatch = text.match(/(\d+)\s*%[^\d]*(?:в течение|сразу).*(\d+)\s*%[^\d]*через\s*(\d+)\s*мес.*(\d+)\s*%[^\d]*через\s*(\d+)\s*мес.*(\d+)\s*%[^\d]*через\s*(\d+)\s*мес/i);
+  
+  if (quadMatch) {
+    const [, p1, p2, m2, p3, m3, p4, m4] = quadMatch.map((v, i) => i > 0 ? parseInt(v, 10) : v);
+    if (p1 + p2 + p3 + p4 === 100) {
+      return [
+        { percent: p1, months: 0, label: 'сразу' },
+        { percent: p2, months: m2, label: `через ${m2} мес.` },
+        { percent: p3, months: m3, label: `через ${m3} мес.` },
+        { percent: p4, months: m4, label: `через ${m4} мес.` }
+      ];
+    }
+  }
+  
+  return null;
+}
+
+/**
+ * Извлечение фиксированного ежемесячного платежа из описания.
+ */
+function parseMonthlyPayment(description) {
+  if (!description) return null;
+  
+  // "ежемесячный платеж 30000 руб."
+  // "ежемесячно 0.5% от суммы"
+  // "платеж от 25000 руб. в мес."
+  const match = description.match(/(?:ежемесячн|платеж|платёж)[^\d]*(\d+(?:\s*\d+)*)\s*(?:руб|₽)/i);
+  if (match) {
+    const amount = parseInt(match[1].replace(/\s/g, ''), 10);
+    if (amount > 0) return amount;
+  }
+  
+  return null;
+}
+
+/**
+ * Извлечение процента удорожания из описания.
+ */
+function parseInterestRate(description) {
+  if (!description) return null;
+  
+  // "удорожание 8%"
+  // "процентная ставка 8%"
+  // "с удорожанием на остаток"
+  const match = description.match(/(?:удорожание|ставка)[^\d]*(\d+(?:[.,]\d+)?)\s*%/i);
+  if (match) {
+    const rate = parseFloat(match[1].replace(',', '.'));
+    if (rate > 0) return rate;
+  }
+  
+  return null;
+}
+
+/**
+ * Очистка текста описания от лишних символов.
+ */
+function cleanDescription(text) {
+  if (!text) return '';
+  return text
+    .replace(/\\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Загрузка рассрочек из installment.csv.
+ */
+function loadInstallments() {
+  if (!fs.existsSync(CSV_INSTALLMENTS)) {
+    console.warn(`Файл не найден: ${CSV_INSTALLMENTS}`);
+    return [];
+  }
+  
+  const csvContent = fs.readFileSync(CSV_INSTALLMENTS, 'utf8');
+  const records = parseCSV(csvContent, false);
+  
+  const installments = [];
+  const seen = new Set();
+  
+  for (const row of records) {
+    // Фильтруем только квартиры
+    const objectType = col(row, 'object_type');
+    if (!objectType || objectType.toLowerCase() !== 'квартира') continue;
+    
+    const salesId = col(row, 'sales_id');
+    const siteId = col(row, 'site_id');
+    const siteName = col(row, 'site_name');
+    
+    if (!siteName) continue;
+    
+    // Дедупликация по sales_id
+    const key = salesId || `${siteId}-${siteName}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    
+    const shortDescription = col(row, 'short_description');
+    const longDescription = col(row, 'long_description');
+    const stopDate = col(row, 'stop');
+    const freeInstallments = String(col(row, 'free_installments')).toUpperCase() === 'TRUE';
+    const installmentPeriod = num(col(row, 'installment_period'));
+    const initialPaymentPercent = num(col(row, 'initial_payment_percent'));
+    
+    // Парсим график платежей из описания
+    const paymentSchedule = parsePaymentSchedule(longDescription);
+    const monthlyPayment = parseMonthlyPayment(longDescription);
+    const interestRate = parseInterestRate(longDescription);
+    
+    installments.push({
+      id: salesId || `inst-${siteId}-${installments.length}`,
+      siteId: siteId ? parseInt(siteId, 10) : null,
+      siteName,
+      shortDescription: shortDescription || 'Рассрочка',
+      longDescription: cleanDescription(longDescription),
+      endDate: stopDate || null,
+      isFree: freeInstallments,
+      periodMonths: installmentPeriod,
+      initialPaymentPercent: initialPaymentPercent,
+      paymentSchedule,
+      monthlyPayment,
+      interestRate,
+    });
+  }
+  
+  return installments;
+}
+
 function run() {
   const standard = loadStandardPrograms();
   const special = loadSpecialPrograms();
@@ -661,6 +874,11 @@ function run() {
   const banks = loadBanks();
   fs.writeFileSync(OUT_BANKS_PATH, JSON.stringify(banks, null, 2), 'utf8');
   console.log(`Записано ${banks.length} банков в ${OUT_BANKS_PATH}`);
+  
+  // Записать рассрочки
+  const installments = loadInstallments();
+  fs.writeFileSync(OUT_INSTALLMENTS_PATH, JSON.stringify(installments, null, 2), 'utf8');
+  console.log(`Записано ${installments.length} рассрочек в ${OUT_INSTALLMENTS_PATH}`);
 }
 
 run();

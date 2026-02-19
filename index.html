@@ -10,6 +10,12 @@
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
+    <!-- Loading overlay -->
+    <div id="loading-overlay" class="loading-overlay">
+      <div class="loading-spinner"></div>
+      <p>Загрузка калькулятора...</p>
+    </div>
+
     <div id="app">
       <header class="header">
         <h1>Ваша ипотека</h1>
@@ -41,17 +47,17 @@
                 <label for="price-slider">Стоимость квартиры</label>
                 <span class="field-value" id="price-value">8 500 000 ₽</span>
               </div>
-              <input type="range" id="price-slider" class="slider" min="1000000" max="50000000" step="100000" value="8500000" />
-              <input type="number" id="price" name="price" class="field-input-hidden" min="1000000" step="100000" value="8500000" tabindex="-1" aria-hidden="true" />
+              <input type="range" id="price-slider" class="slider" min="1000000" max="200000000" step="100000" value="8500000" />
+              <input type="number" id="price" name="price" class="field-input-hidden" min="1000000" max="200000000" step="100000" value="8500000" tabindex="-1" aria-hidden="true" />
             </div>
 
             <div class="field field-slider">
               <div class="field-slider-header">
                 <label for="down-payment-slider">Первоначальный взнос</label>
-                <span class="field-value" id="down-payment-value">30%</span>
+                <span class="field-value" id="down-payment-value">2 550 000 ₽ (30%)</span>
               </div>
-              <input type="range" id="down-payment-slider" class="slider" min="0" max="90" step="1" value="30" />
-              <input type="text" id="down-payment" name="downPayment" class="field-input-hidden" value="30%" tabindex="-1" aria-hidden="true" />
+              <input type="range" id="down-payment-slider" class="slider" min="0" max="8500000" step="50000" value="2550000" />
+              <input type="number" id="down-payment" name="downPayment" class="field-input-hidden" value="2550000" tabindex="-1" aria-hidden="true" />
             </div>
 
             <div class="field field-slider">
@@ -82,7 +88,11 @@
 
             <div class="calc-summary" id="calc-summary" hidden>
               <div class="calc-summary-item">
-                <span class="calc-summary-label">Ежемесячный платёж</span>
+                <span class="calc-summary-label">Ставка от</span>
+                <span class="calc-summary-value" id="summary-rate">—</span>
+              </div>
+              <div class="calc-summary-item">
+                <span class="calc-summary-label">Платёж от</span>
                 <span class="calc-summary-value" id="summary-payment">—</span>
               </div>
               <div class="calc-summary-item">
@@ -97,8 +107,10 @@
           <div class="tabs">
             <button type="button" class="tab active" data-tab="mortgage">Ипотечные программы</button>
             <button type="button" class="tab" data-tab="combined">Комбинированная ипотека</button>
+            <button type="button" class="tab" data-tab="installment">Рассрочка</button>
           </div>
           <div id="tab-mortgage" class="tab-panel active">
+            <div id="mortgage-hints" class="hints-container"></div>
             <div class="table-wrap">
               <table class="results-table">
                 <thead>
@@ -114,6 +126,9 @@
               </table>
             </div>
             <p id="mortgage-empty" class="empty-message" hidden>Нет подходящих программ по заданным условиям</p>
+            <div id="more-programs-hint" class="more-programs-hint" hidden>
+              <button type="button" id="show-all-btn" class="show-all-btn">Показать все программы</button>
+            </div>
           </div>
           <div id="tab-combined" class="tab-panel">
             <div class="combined-info">
@@ -125,6 +140,32 @@
             <div id="combined-cards" class="combined-cards"></div>
             <p id="combined-empty" class="empty-message" hidden>
               Комбинированная ипотека недоступна по заданным условиям
+            </p>
+          </div>
+          <div id="tab-installment" class="tab-panel">
+            <div class="combined-info">
+              <p class="combined-description">
+                <strong>Рассрочка от застройщика</strong> — альтернатива ипотеке без участия банка.
+                Часто бывает беспроцентной на короткий срок.
+              </p>
+            </div>
+            <div id="installment-hints" class="hints-container"></div>
+            <div class="table-wrap">
+              <table class="results-table installment-table">
+                <thead>
+                  <tr>
+                    <th>Название</th>
+                    <th class="number">Срок</th>
+                    <th class="number">ПВ</th>
+                    <th class="number">До</th>
+                    <th>Условия / Расчёт</th>
+                  </tr>
+                </thead>
+                <tbody id="installment-tbody"></tbody>
+              </table>
+            </div>
+            <p id="installment-empty" class="empty-message" hidden>
+              Нет доступных рассрочек по заданным условиям
             </p>
           </div>
         </section>
