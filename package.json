@@ -11,5 +11,8 @@
   },
   "devDependencies": {
     "vite": "^5.4.0"
+  },
+  "dependencies": {
+    "vercel": "^53.1.1"
   }
 }
