@@ -641,7 +641,7 @@ function matchesDeveloper(program, developerId) {
 /**
  * Проверить, доступна ли программа для конкретного ЖК.
  * @param {Object} program - ипотечная программа
- * @param {Object} complex - данные ЖК (regionId, bankIds, developerId)
+ * @param {Object} complex - данные ЖК (regionId, bankIds, developerId, site_id)
  * @param {Function} [normalizeBankFn] - функция нормализации названия банка
  * @returns {boolean} - true если программа доступна для этого ЖК
  */
@@ -652,8 +652,26 @@ export function isProgramAvailableForComplex(program, complex, normalizeBankFn =
   if (complex.regionId && !isProgramAvailableInRegion(program, complex.regionId)) {
     return false;
   }
-  
-  // Проверка застройщика для специальных программ
+
+  // Спец-программы с авторитетной привязкой из исходных данных
+  // (siteIds — точные ЖК, developerIds — числовые ID застройщиков).
+  // Если такая привязка есть — она замещает фуззи-матчинг по тексту
+  // застройщика, который иначе ложно отбрасывал программы из-за того, что
+  // normalizeDeveloperName сваливает большинство застройщиков
+  // (MR Group, Sminex и т.п.) в developerId='other'.
+  if (program.isSpecial) {
+    const hasSiteIds = Array.isArray(program.siteIds) && program.siteIds.length > 0;
+    const hasDevIds = Array.isArray(program.developerIds) && program.developerIds.length > 0;
+    if (hasSiteIds || hasDevIds) {
+      const matchSite = hasSiteIds && complex.site_id != null
+        && program.siteIds.includes(complex.site_id);
+      const matchDev = hasDevIds && complex.developer_id != null
+        && program.developerIds.includes(complex.developer_id);
+      return matchSite || matchDev;
+    }
+  }
+
+  // Проверка застройщика для специальных программ (легаси-фуззи по тексту)
   if (!matchesDeveloper(program, complex.developerId)) {
     return false;
   }
@@ -736,30 +754,15 @@ export function filterProgramsByComplexes(programsList, complexes, normalizeBank
 
 /**
  * Комплексный фильтр программ по ЖК: регион + банки + застройщик.
+ * Делегирует в isProgramAvailableForComplex, чтобы поведение совпадало с
+ * проверками в filterProgramsByComplexes/getComplexesForProgram (включая
+ * точное сопоставление спец-программ по siteIds).
  * @param {Array} programsList - список программ
- * @param {Object} complex - данные ЖК (regionId, bankIds, developerId)
+ * @param {Object} complex - данные ЖК (regionId, bankIds, developerId, site_id)
  * @param {Function} [normalizeBankFn] - функция нормализации названия банка
  * @returns {Array} - отфильтрованный список программ
  */
 export function filterProgramsByComplex(programsList, complex, normalizeBankFn = null) {
   if (!complex) return programsList;
-  
-  let filtered = programsList;
-  
-  // Фильтр по региону
-  if (complex.regionId) {
-    filtered = filterProgramsByRegion(filtered, complex.regionId);
-  }
-  
-  // Фильтр по банкам
-  if (complex.bankIds && complex.bankIds.length > 0) {
-    filtered = filterProgramsByBanks(filtered, complex.bankIds, normalizeBankFn);
-  }
-  
-  // Фильтр специальных программ по застройщику
-  if (complex.developerId) {
-    filtered = filtered.filter((p) => matchesDeveloper(p, complex.developerId));
-  }
-  
-  return filtered;
+  return programsList.filter((p) => isProgramAvailableForComplex(p, complex, normalizeBankFn));
 }

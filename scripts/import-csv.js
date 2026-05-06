@@ -87,6 +87,8 @@ function splitCSVRecords(content) {
 }
 
 function parseCSV(content, skipSecondRow = true) {
+  // Срезаем UTF-8 BOM, чтобы первая колонка не получала префикс \uFEFF.
+  if (content.charCodeAt(0) === 0xFEFF) content = content.slice(1);
   const records = splitCSVRecords(content);
   const header = records[0];
   const dataRecords = skipSecondRow ? records.slice(2) : records.slice(1);
@@ -136,7 +138,8 @@ const parseRateFactors = (val) => {
       return factors
         .map(f => {
           const text = f.factor || '';
-          const rateStr = f['increasing-rate'] || f['decreasing-rate'] || '';
+          // В новых данных используется reducing-rate вместо decreasing-rate.
+          const rateStr = f['increasing-rate'] || f['decreasing-rate'] || f['reducing-rate'] || '';
           const rate = parseFloat(rateStr);
           if (text && !isNaN(rate) && rate > 0) {
             return { factor: text, rate };
@@ -444,16 +447,60 @@ function loadStandardPrograms() {
   return programs;
 }
 
-/** Парсинг специального CSV (special_morgage.csv). */
-function loadSpecialPrograms() {
+/**
+ * Нормализация текста названия застройщика для key-сравнения между
+ * sites.csv и special_morgage.csv. Снимает "!!!", "(!!!)" и схлопывает
+ * пробелы, приводит к нижнему регистру.
+ */
+function normDeveloperText(name) {
+  if (!name) return '';
+  return String(name)
+    .toLowerCase()
+    .replace(/\s*\(!!!\)\s*/g, ' ')
+    .replace(/\s*!!!\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Построить маппинги для резолвинга developer_id у спец-программ:
+ *   - siteIdToDevId: site_id → developer_id (через sites.csv)
+ *   - nameToDevId: нормализованное имя застройщика → developer_id
+ *
+ * Второе нужно, когда у спец-программы site_id не присутствует в sites.csv
+ * (старые/закрытые ЖК), но текст застройщика совпадает с известным.
+ */
+function buildDeveloperMaps(complexes) {
+  const siteIdToDevId = new Map();
+  const nameToDevId = new Map();
+  for (const c of complexes) {
+    const devId = c.developer_id;
+    if (devId == null || !Number.isFinite(devId)) continue;
+    if (c.site_id != null) siteIdToDevId.set(c.site_id, devId);
+    if (c.developer) {
+      const norm = normDeveloperText(c.developer);
+      if (norm && !nameToDevId.has(norm)) nameToDevId.set(norm, devId);
+    }
+  }
+  return { siteIdToDevId, nameToDevId };
+}
+
+/**
+ * Парсинг специального CSV (special_morgage.csv).
+ *
+ * В новой схеме одна запись = одна (sales_id, site_id) пара. Одна и та же
+ * программа повторяется для разных ЖК; здесь группируем такие повторы и
+ * собираем siteIds + developerIds для каждой уникальной программы.
+ */
+function loadSpecialPrograms(developerMaps = { siteIdToDevId: new Map(), nameToDevId: new Map() }) {
   if (!fs.existsSync(CSV_SPECIAL)) {
     console.warn(`Файл не найден: ${CSV_SPECIAL}`);
     return [];
   }
   const csvContent = fs.readFileSync(CSV_SPECIAL, 'utf8');
   const records = parseCSV(csvContent);
-  const programs = [];
-  const seen = new Set();
+  const byKey = new Map();
+  const { siteIdToDevId, nameToDevId } = developerMaps;
 
   for (const row of records) {
     if (row.sales_id === 'string' || col(row, 'Название') === 'string') continue;
@@ -476,33 +523,65 @@ function loadSpecialPrograms() {
     const requiresChildren = /Семейная|семейная|семьи|ребенк|детей/i.test(programName + ' ' + mortgageType);
 
     const source = [developer, bankName].filter(Boolean).join(' + ') || 'Застройщик + Банк';
-    const id = `spec-${row.sales_id || ''}-${(programName || '').slice(0, 15)}`.replace(/\s/g, '-');
-    const key = `${row.sales_id}-${programName}-${bankName}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
 
-    programs.push({
-      id: id.slice(0, 50),
-      name: programName || 'Специальная ипотека',
-      bankName: bankName || '',
-      developer: developer || '',
-      rate: rate / 100,
-      minDownPaymentPercent: minDown,
-      maxLoan: maxLoan != null ? maxLoan : null,
-      maxTermYears: maxTermYears != null ? maxTermYears : 30,
-      minTermYears: 1,
-      requiresChildren: !!requiresChildren,
-      source,
-      isSpecial: true,
-      // Дополнительные поля для попапа
-      details: {
-        description: col(row, 'Описание') || '',
-        mortgageType: mortgageType || '',
-        endDate: col(row, 'Дата окончания') || '',
-      },
-    });
+    const siteIdRaw = col(row, 'site_id');
+    const siteId = siteIdRaw ? parseInt(siteIdRaw, 10) : null;
+
+    // Резолвим developer_id (числовой) — сначала через site_id, потом через
+    // нормализованное имя застройщика. Нужно для последующего матчинга
+    // спец-программ к ЖК в калькуляторе по точному developer_id.
+    let devId = null;
+    if (Number.isFinite(siteId) && siteIdToDevId.has(siteId)) {
+      devId = siteIdToDevId.get(siteId);
+    } else {
+      const norm = normDeveloperText(developer);
+      if (norm && nameToDevId.has(norm)) devId = nameToDevId.get(norm);
+    }
+
+    // Программу идентифицируем по застройщику, банку, названию, ставке, типу
+    // и обязательным условиям — иначе можем склеить разные акции.
+    const key = [
+      developer, bankName, programName, mortgageType,
+      rate, minDown, maxLoan ?? '', maxTermYears ?? '',
+      col(row, 'Дата окончания') || '',
+    ].join('|');
+
+    let entry = byKey.get(key);
+    if (!entry) {
+      const id = `spec-${row.sales_id || ''}-${(programName || '').slice(0, 15)}`.replace(/\s/g, '-');
+      entry = {
+        id: id.slice(0, 50),
+        name: programName || 'Специальная ипотека',
+        bankName: bankName || '',
+        developer: developer || '',
+        rate: rate / 100,
+        minDownPaymentPercent: minDown,
+        maxLoan: maxLoan != null ? maxLoan : null,
+        maxTermYears: maxTermYears != null ? maxTermYears : 30,
+        minTermYears: 1,
+        requiresChildren: !!requiresChildren,
+        source,
+        isSpecial: true,
+        siteIds: [],
+        developerIds: [],
+        details: {
+          description: col(row, 'Описание') || '',
+          mortgageType: mortgageType || '',
+          endDate: col(row, 'Дата окончания') || '',
+        },
+      };
+      byKey.set(key, entry);
+    }
+
+    if (Number.isFinite(siteId) && !entry.siteIds.includes(siteId)) {
+      entry.siteIds.push(siteId);
+    }
+    if (devId != null && !entry.developerIds.includes(devId)) {
+      entry.developerIds.push(devId);
+    }
   }
-  return programs;
+
+  return Array.from(byKey.values());
 }
 
 /**
@@ -515,7 +594,8 @@ function loadResidentialComplexes() {
     return [];
   }
   const csvContent = fs.readFileSync(CSV_SITES, 'utf8');
-  const records = parseCSV(csvContent, false); // Без пропуска второй строки
+  // sites.csv теперь содержит вторую строку с типами колонок (string,string,...).
+  const records = parseCSV(csvContent);
   
   const complexes = [];
   const seenIds = new Set();
@@ -792,91 +872,177 @@ function cleanDescription(text) {
 }
 
 /**
- * Загрузка рассрочек из installment.csv.
+ * Эвристика: определение «беспроцентной» рассрочки по тексту.
+ * Для "0%" требуем, чтобы цифра не была частью большего числа (иначе "30%"
+ * ловится как ноль).
  */
-function loadInstallments() {
+function detectFreeInstallment(text) {
+  if (!text) return false;
+  return /беспроцентн|без переплат|без процентов|без удорожан|(?<![\d.])0\s*%/i.test(text);
+}
+
+/**
+ * Парсинг срока рассрочки в месяцах из текста.
+ * Поддерживает форматы: "на 6 мес.", "на 2 года", "12 мес.", "до 24 мес.",
+ * "сроком 3 года", "на год", "на полгода".
+ */
+function parsePeriodMonths(text) {
+  if (!text) return null;
+
+  // \b в JS не срабатывает с кириллицей, поэтому используем явный лукахед.
+  const NL = '(?![а-яА-Яa-zA-Z])';
+
+  if (new RegExp(`(?:на|сроком(?:\\s+на)?)\\s+полгода${NL}`, 'i').test(text)) return 6;
+  if (new RegExp(`(?:на|сроком(?:\\s+на)?)\\s+год(?:а|у)?${NL}`, 'i').test(text)) return 12;
+
+  const yearsMatch = text.match(new RegExp(`(?:на|до|сроком(?:\\s+на)?)\\s*(\\d+)\\s*(?:лет|года|год)${NL}`, 'i'));
+  if (yearsMatch) {
+    const y = parseInt(yearsMatch[1], 10);
+    if (y > 0 && y <= 50) return y * 12;
+  }
+
+  const monthsMatch = text.match(/(?:на|до|сроком(?:\s+на)?)\s*(\d+)\s*мес/i);
+  if (monthsMatch) {
+    const m = parseInt(monthsMatch[1], 10);
+    if (m > 0 && m <= 240) return m;
+  }
+
+  const bareYearsMatch = text.match(new RegExp(`(\\d+)\\s*(?:лет|года|год)${NL}`, 'i'));
+  if (bareYearsMatch) {
+    const y = parseInt(bareYearsMatch[1], 10);
+    if (y > 0 && y <= 50) return y * 12;
+  }
+
+  const bareMonthsMatch = text.match(/(\d+)\s*мес/i);
+  if (bareMonthsMatch) {
+    const m = parseInt(bareMonthsMatch[1], 10);
+    if (m > 0 && m <= 240) return m;
+  }
+
+  return null;
+}
+
+/**
+ * Парсинг минимального ПВ % из текста (когда нет в отдельной колонке).
+ */
+function parseInitialPercent(text) {
+  if (!text) return null;
+  const m = text.match(/(?:пв|первый\s+взнос|первоначальный\s+взнос)[^\d]{0,30}(\d+(?:[.,]\d+)?)\s*%/i);
+  if (m) {
+    const v = parseFloat(m[1].replace(',', '.'));
+    if (v >= 0 && v <= 100) return v;
+  }
+  return null;
+}
+
+/**
+ * Загрузка рассрочек из installment.csv.
+ *
+ * Новая схема совпадает со схемой special_morgage.csv (одна "таблица акций",
+ * различаются по колонке "Тип акции"). Для калькулятора оставляем тот же
+ * формат записи, что и раньше (siteId/siteName/shortDescription/...), но
+ * вытаскиваем поля из новых колонок и доразбираем описание.
+ */
+function loadInstallments(sitesById) {
   if (!fs.existsSync(CSV_INSTALLMENTS)) {
     console.warn(`Файл не найден: ${CSV_INSTALLMENTS}`);
     return [];
   }
-  
+
   const csvContent = fs.readFileSync(CSV_INSTALLMENTS, 'utf8');
-  const records = parseCSV(csvContent, false);
-  
+  const records = parseCSV(csvContent);
+
   const installments = [];
   const seen = new Set();
-  
+
   for (const row of records) {
-    // Фильтруем только квартиры
-    const objectType = col(row, 'object_type');
+    if (row.sales_id === 'string' || col(row, 'Название') === 'string') continue;
+
+    // В новых данных тип объекта лежит в "Тип ипотеки": Квартира / Кладовая /
+    // Паркинг и т.п. — берём только квартиры.
+    const objectType = col(row, 'Тип ипотеки');
     if (!objectType || objectType.toLowerCase() !== 'квартира') continue;
-    
+
     const salesId = col(row, 'sales_id');
-    const siteId = col(row, 'site_id');
-    const siteName = col(row, 'site_name');
-    
-    if (!siteName) continue;
-    
-    // Дедупликация по sales_id
-    const key = salesId || `${siteId}-${siteName}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    
-    const shortDescription = col(row, 'short_description');
-    const longDescription = col(row, 'long_description');
-    const stopDate = col(row, 'stop');
-    const freeInstallments = String(col(row, 'free_installments')).toUpperCase() === 'TRUE';
-    const installmentPeriod = num(col(row, 'installment_period'));
-    const initialPaymentPercent = num(col(row, 'initial_payment_percent'));
-    
-    // Парсим график платежей из описания
+    const siteIdRaw = col(row, 'site_id');
+    const siteId = siteIdRaw ? parseInt(siteIdRaw, 10) : null;
+    const developer = col(row, 'Застройщик');
+
+    // Имя ЖК берём из sites.csv по site_id, иначе фоллбэк на застройщика.
+    const linkedSite = siteId != null && sitesById ? sitesById.get(siteId) : null;
+    const siteName = linkedSite?.site_name || developer || '';
+
+    // Дедупликация по (sales_id, site_id) — одна и та же акция может прийти
+    // несколько раз для одного ЖК (на всякий случай).
+    const dedupKey = `${salesId}|${siteId ?? ''}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+
+    const shortDescription = col(row, 'Название');
+    const longDescription = col(row, 'Описание');
+    const stopDate = col(row, 'Дата окончания');
+
+    // isFree: либо явно беспроцентная по тексту, либо в исходнике стояло TRUE
+    // в "Можно без первоначального взноса" (запасной сигнал — реже подходит).
+    const isFreeByText = detectFreeInstallment(`${shortDescription} ${longDescription}`);
+
+    // Минимальный ПВ: предпочитаем явную колонку, иначе парсим из текста.
+    const initialFromCol = num(col(row, 'Первоначальный взнос по ипотеке от, %'));
+    const initialFromText = parseInitialPercent(`${shortDescription} ${longDescription}`);
+    const initialPaymentPercent = initialFromCol != null ? initialFromCol : initialFromText;
+
+    // Срок: специальной колонки нет, парсим из описания/названия.
+    const periodMonths = parsePeriodMonths(`${shortDescription} ${longDescription}`);
+
     const paymentSchedule = parsePaymentSchedule(longDescription);
     const monthlyPayment = parseMonthlyPayment(longDescription);
     const interestRate = parseInterestRate(longDescription);
-    
+
     installments.push({
-      id: salesId || `inst-${siteId}-${installments.length}`,
-      siteId: siteId ? parseInt(siteId, 10) : null,
+      id: salesId ? `${salesId}-${siteId ?? 'na'}` : `inst-${siteId ?? 'na'}-${installments.length}`,
+      siteId,
       siteName,
+      developer: developer || '',
       shortDescription: shortDescription || 'Рассрочка',
       longDescription: cleanDescription(longDescription),
       endDate: stopDate || null,
-      isFree: freeInstallments,
-      periodMonths: installmentPeriod,
-      initialPaymentPercent: initialPaymentPercent,
+      isFree: isFreeByText,
+      periodMonths,
+      initialPaymentPercent,
       paymentSchedule,
       monthlyPayment,
       interestRate,
     });
   }
-  
+
   return installments;
 }
 
 function run() {
+  // Сначала загружаем ЖК — нужны для резолвинга developer_id у спец-программ
+  // и для подстановки siteName у рассрочек.
+  const complexes = loadResidentialComplexes();
+  const developerMaps = buildDeveloperMaps(complexes);
+
   const standard = loadStandardPrograms();
-  const special = loadSpecialPrograms();
+  const special = loadSpecialPrograms(developerMaps);
   const programs = [...standard, ...special];
 
   const outDir = path.dirname(OUT_PATH);
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
-  
-  // Записать программы
+
   fs.writeFileSync(OUT_PATH, JSON.stringify(programs, null, 2), 'utf8');
   console.log(`Записано ${programs.length} программ в ${OUT_PATH} (стандартных: ${standard.length}, специальных: ${special.length})`);
-  
-  // Записать ЖК
-  const complexes = loadResidentialComplexes();
+
   fs.writeFileSync(OUT_COMPLEXES_PATH, JSON.stringify(complexes, null, 2), 'utf8');
   console.log(`Записано ${complexes.length} ЖК в ${OUT_COMPLEXES_PATH}`);
-  
-  // Записать банки
+
   const banks = loadBanks();
   fs.writeFileSync(OUT_BANKS_PATH, JSON.stringify(banks, null, 2), 'utf8');
   console.log(`Записано ${banks.length} банков в ${OUT_BANKS_PATH}`);
-  
-  // Записать рассрочки
-  const installments = loadInstallments();
+
+  const sitesById = new Map(complexes.map((c) => [c.site_id, c]));
+  const installments = loadInstallments(sitesById);
   fs.writeFileSync(OUT_INSTALLMENTS_PATH, JSON.stringify(installments, null, 2), 'utf8');
   console.log(`Записано ${installments.length} рассрочек в ${OUT_INSTALLMENTS_PATH}`);
 }
